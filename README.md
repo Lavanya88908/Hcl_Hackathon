@@ -103,6 +103,18 @@ Bronze validates required files, readable CSV headers, hashes, sizes, row counts
 
 Tests cover Bronze copying/validation/quarantine/idempotency, Silver contracts and Parquet publication, and Gold contracts, configuration safety, reconciliation, rollback, and replay controls where the required database is available. Human approval is required before staging/merging, cloud ingestion, Azure deployment, SQL initialization, or reprocessing rejected data.
 
+## Verified cloud execution results
+
+The approved Silver cloud execution processed DAY1, DAY2, and DAY3 sequentially. Gold reconciliation consumed the resulting publications with these final active counts:
+
+| Batch | Production | Sales |
+|---|---:|---:|
+| DAY1 | 18 | 13 |
+| DAY2 | 20 | 14 |
+| DAY3 | 19 | 15 |
+
+Final net revenue was **INR 22,059,000**. The run produced **72 reconciliation groups**, **0 reconciliation discrepancies**, and **0 duplicate facts**. These are reported cloud-execution results; this integration step does not rerun ingestion or deployment.
+
 ## Known limitations
 
 - Live Azure Storage, Functions hosting, and Azure SQL require separately configured credentials, network access, and existing resources.
