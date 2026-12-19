@@ -221,3 +221,57 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Local credentials, Azure Functions configuration and signing keys
+.env.*
+*.env
+local.settings*.json
+appsettings.Local.json
+credentials*.json
+*secrets*.json
+secrets/
+.azure/
+.aws/
+*.pem
+*.key
+*.pfx
+*.p12
+*.publishsettings
+*.pubxml.user
+*.PublishSettings
+
+# Private hackathon inputs, statement and extracted source batches
+Car Manufacturing Use cases*/
+Car_Manufacturing_Data_Engineering_Usecase*.docx
+Source Files Day */
+*.zip
+*.csv
+*.parquet
+/data/
+/datasets/
+/lake/
+/bronze/
+/silver/
+/gold/
+manifest.json
+
+# Never publish rejection evidence, exports, SQL backups or test output
+quarantine/
+rejections/
+rejection_archive*/
+*rejected*.json*
+*quarantine*.json*
+*rejection*.json*
+*.jsonl
+*.ndjson
+outputs/
+generated/
+exports/
+artifacts/
+test-results/
+*.bak
+*.bacpac
+*.mdf
+*.ldf
+*.trn
+*.log
