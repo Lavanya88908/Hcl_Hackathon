@@ -1,0 +1,4 @@
+pandas>=2.2,<4
+pyarrow>=18,<27
+azure-functions>=1.21,<3
+azure-storage-blob>=12.20,<13
