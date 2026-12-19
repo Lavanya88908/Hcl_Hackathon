@@ -36,6 +36,31 @@ Batch commands require Harshith's `src.common.storage.storage_from_env()` and La
 
 For Azure SQL later, unset GOLD_LOCAL_DATABASE, which takes precedence. Inject GOLD_SQL_CONNECTION_STRING through trusted runtime configuration. For example, use `Server=tcp:<server>.database.windows.net,1433;Database=<database>;Authentication=ActiveDirectoryMsi;` on a host with an authorized managed identity. The loader supplies Driver 18, Encrypt=yes and TrustServerCertificate=no. For runtime access grant schema access, staging INSERT, SELECT on the checkpoint and target tables, INSERT on gold.Batch and gold.Audit, and EXECUTE on the load procedures with common object ownership. Use a separate deployment identity for DDL. Set STORAGE_MODE according to the shared adapter, AZURE_STORAGE_CONTAINER to manufacturing and supply AZURE_STORAGE_CONNECTION_STRING via secret configuration. Never commit local settings, connection strings, source files or generated data.
 
+## Azure preparation without connecting
+
+Target the existing logical server `hcl-carmfg-sql26.database.windows.net` in resource group `rg-car-manufacturing`. The project virtual environment uses `requirements-gold-azure.txt`, which includes Gold and the ADLS Gen2 Python SDK. The 64-bit Microsoft ODBC Driver 18 is a separate system dependency. Use a new private PowerShell session. Do not run pipeline commands or integration tests until deployment is confirmed complete and SQL execution is explicitly approved.
+
+Verify the database name and authentication configuration in Azure before choosing a mode. Azure CLI sign-in alone does not grant SQL access. The opt-in helper requires an explicit GOLD_AZURE_AUTH. Use ActiveDirectoryInteractive only for a Windows operator with confirmed Microsoft Entra access, or ActiveDirectoryMsi only on an authorized identity host. For SQL authentication, leave GOLD_AZURE_DATABASE and GOLD_LOCAL_DATABASE unset and supply GOLD_SQL_CONNECTION_STRING through a private secret provider to the existing loader. Never put passwords on the command line. See [Microsoft's ODBC authentication guide](https://learn.microsoft.com/en-us/sql/connect/odbc/using-azure-active-directory).
+
+```powershell
+$env:GOLD_AZURE_DATABASE = Read-Host 'Deployed application database name'
+$env:GOLD_AZURE_AUTH = Read-Host 'Authorized Entra authentication mode'
+# Skip this prompt when an authorized secret provider already injected the variable.
+if (-not $env:AZURE_STORAGE_CONNECTION_STRING) {
+    $secret = Read-Host 'ADLS connection string' -AsSecureString
+    try {
+        $env:AZURE_STORAGE_CONNECTION_STRING = [System.Net.NetworkCredential]::new('', $secret).Password
+    } finally {
+        $secret.Dispose()
+    }
+}
+& .\.venv\Scripts\python.exe -m src.gold.azure_env
+```
+
+This command checks configuration shape locally. It never authenticates or runs SQL. The helper sets STORAGE_MODE to azure, AZURE_STORAGE_CONTAINER to manufacturing and builds GOLD_SQL_CONNECTION_STRING inside the Python process. The pipeline CLI repeats that setup whenever GOLD_AZURE_DATABASE is present. The loader supplies TLS certificate validation and Driver 18. Without the opt-in variable, the existing local and custom connection modes are unchanged. The helper does not load .env files. Environment variables are plaintext in process memory and inherited by child processes. Never print them, commit them or send them through chat. Close the private session after use.
+
+Schema initialization requires only the verified SQL target, network access and an authorized identity. It skips storage setup. The initialization identity needs permission to create schemas, roles, security policies and SQL objects. Use a separate restricted runtime identity. Script 01 creates the operational, staging and business tables, archive controls and reserved dimension members. Scripts 02 and 03 define dimension and fact procedures. Script 04 defines KPI views. Script 05 adds reconciliation and audit reporting. Before DAY1, confirm shared storage compatibility and actual Silver manifests and Parquet files. The CLI loads batches sequentially with dimension resolution before CDC and reconciliation before checkpointing.
+
 ## Silver boundary
 
 Every `silver/{batch_id}/` needs a JSON object in manifest.json, production_changes.parquet and sales_changes.parquet. A manifest batch_id, if supplied, must match. The loader checks required columns and row batch IDs. It treats the manifest as a readiness signal. The contract does not define checksums or upstream reject counts. All files must be complete before loading. Fixtures are generated in memory. The loader materializes one small hackathon batch at a time.

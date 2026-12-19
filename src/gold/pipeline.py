@@ -1,6 +1,7 @@
 """Gold owns the transaction on a dedicated, non-autocommit connection."""
 import argparse
 import json
+import os
 import re
 from contextlib import closing
 from datetime import datetime, timezone
@@ -140,6 +141,9 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("action", choices=("init", *BATCHES))
     action = parser.parse_args().action
+    if "GOLD_AZURE_DATABASE" in os.environ:
+        from .azure_env import configure_azure
+        configure_azure(require_storage=action != "init")
     with closing(connect()) as connection:
         if action == "init":
             initialize(connection)
