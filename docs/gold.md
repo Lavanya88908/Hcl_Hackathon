@@ -8,11 +8,11 @@ Use Python 3.10+, Microsoft ODBC Driver 18 for SQL Server and an existing empty 
 
 ```powershell
 python -m venv .venv
-.\.venv\Scripts\python.exe -m pip install -r requirements-gold.txt
-.\.venv\Scripts\python.exe -m unittest discover -s tests -p test_gold.py -v
+.\.venv\Scripts\python.exe -m pip install -r requirements-gold-azure.txt
+.\.venv\Scripts\python.exe -m unittest discover -s tests -p "test_gold*.py" -k Contract -k AzureSettings -k SharedStorage -v
 ```
 
-To run the full synthetic integration suite on local Windows SQL Express, use an account allowed to create and drop test databases. This works without Bronze, Silver or the shared storage module. It creates a unique disposable database for each integration test, executes the real SQL scripts and removes each test database.
+The offline tests use the shared adapter with temporary local files and a mocked Blob client. They require no Azure or SQL connection. To run the separate synthetic integration suite on local Windows SQL Express, use an account allowed to create and drop test databases. It creates a unique disposable database for each integration test, executes the real SQL scripts and removes each test database.
 
 ```powershell
 $env:GOLD_TEST_LOCAL = '1'
@@ -63,7 +63,9 @@ Schema initialization requires only the verified SQL target, network access and 
 
 ## Silver boundary
 
-Every `silver/{batch_id}/` needs a JSON object in manifest.json, production_changes.parquet and sales_changes.parquet. A manifest batch_id, if supplied, must match. The loader checks required columns and row batch IDs. It treats the manifest as a readiness signal. The contract does not define checksums or upstream reject counts. All files must be complete before loading. Fixtures are generated in memory. The loader materializes one small hackathon batch at a time.
+Every `silver/{batch_id}/` needs manifest.json with a matching batch_id, status SUCCESS and an outputs array of container-relative paths. Both production_changes.parquet and sales_changes.parquet must be listed and available. The loader checks only the published Gold inputs, ignores unlisted files and never reads Silver state or quarantine payloads. Reported rejects or late references hold the batch for human review and upstream resolution. Confirm Silver publication with the owner before running Gold. The loader materializes one small hackathon batch at a time.
+
+The loader maps columns by name. Silver's single UNKNOWN defect placeholder with null attributes is represented by the existing Gold key -1 and excluded from the staged dimension count. Gold retains the No Defect description for NONE when Silver supplies no description. The original Silver bytes remain unchanged.
 
 DAY1 also needs dim_date.parquet, dim_vehicle.parquet, dim_plant.parquet, dim_dealer.parquet and dim_defect.parquet. See COLUMNS in src/gold/loader.py for exact lowercase names, including model_name, daily_capacity_units and defect_description. Later batches may include dimension files for backfill. Use UTC timestamps, typed dates and full change images, including the prior image on DELETE. DAY1 contains completed production orders and posted invoice lines as INSERTs. Gold does not infer completion from raw CSVs or transform inspection records.
 
@@ -107,7 +109,7 @@ Production reports group by completion day, plant and model. Average hours exclu
 
 Sales reports group by invoice month, model, dealer, region and currency. Returns reduce signed units and net revenue. Average selling price uses positive sales only. Discount percentage uses total discount divided by gross. Amounts use decimal(19,4), hours decimal(16,4). No FX conversion is assumed. Zero denominators yield NULL. Aggregate underlying totals before recomputing ratios. Lead time uses one latest active sale per VIN with positive net units and the latest eligible completion on or before sale. A latest return suppresses that VIN. All KPI views exclude tombstones.
 
-gold.Audit records per-run, per-target outcomes and UTC times. gold.v_CDC exposes the balance of received versus applied and rejected. gold.Reconciliation independently reconstructs the latest staged Silver state per business key and compares active counts by business date plus net sales by invoice date and currency. A mismatch rolls back the transaction including its reconciliation snapshot and blocks the success checkpoint. The failed audit and input archive are written separately. This boundary starts at Silver. Raw-source and quarantine counts require upstream metrics absent from the agreed manifest. Equal aggregate balances alone do not prove row-level equality.
+gold.Audit records per-run, per-target outcomes and UTC times. gold.v_CDC exposes the balance of received versus applied and rejected. gold.Reconciliation independently reconstructs the latest staged Silver state per business key and compares active counts by business date plus net sales by invoice date and currency. A mismatch rolls back the transaction including its reconciliation snapshot and blocks the success checkpoint. The failed audit and input archive are written separately. This boundary starts at Silver. Review raw-source and quarantine counts separately in the Silver manifest. Equal aggregate balances alone do not prove row-level equality.
 
 ## Operator review and controlled retry
 
