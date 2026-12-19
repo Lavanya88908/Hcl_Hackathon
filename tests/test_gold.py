@@ -1,10 +1,12 @@
-"""Synthetic, in-memory Silver fixtures. No supplied data or shared module needed."""
+"""Synthetic Silver fixtures for Gold contract, shared storage and SQL tests."""
 import json
 import os
 import unittest
 from datetime import date, datetime
 from decimal import Decimal
 from io import BytesIO
+from tempfile import TemporaryDirectory
+from unittest.mock import Mock, patch
 from uuid import uuid4
 
 import pyarrow as pa
@@ -18,8 +20,6 @@ from src.gold.pipeline import initialize, load_gold_batch
 class Silver:
     def __init__(self):
         self.files = {}
-        for day in range(1, 4):
-            self.files[f"silver/DAY{day}/manifest.json"] = b'{}'
         self.put(1, "dim_date", [dict(date_key=20260101, full_date=date(2026, 1, 1),
                  day=1, month=1, quarter=1, year=2026, week=1, day_name="Thursday")])
         self.put(1, "dim_vehicle", [dict(vin=vin(i), model_code="X", model_name="Car",
@@ -45,6 +45,11 @@ class Silver:
         stream = BytesIO()
         pq.write_table(pa.Table.from_pylist(rows), stream)
         self.files[f"silver/DAY{day}/{name}.parquet"] = stream.getvalue()
+        root = f"silver/DAY{day}/"
+        self.files[root + "manifest.json"] = json.dumps({
+            "batch_id": f"DAY{day}", "status": "SUCCESS",
+            "outputs": [p for p in self.files if p.startswith(root) and p.endswith(".parquet")],
+        }).encode()
 
     def exists(self, path):
         return path in self.files
@@ -116,6 +121,79 @@ class Contract(unittest.TestCase):
         del store.files["silver/DAY1/manifest.json"]
         with self.assertRaises(KeyError):
             read_batch("DAY1", store, {})
+
+
+class SharedStorage(unittest.TestCase):
+    """Exercise the team's adapter without opening a SQL connection."""
+
+    def test_local_publications(self):
+        from src.common.storage import LocalStorage, storage_from_env
+
+        source = Silver()
+        source.put(1, "dim_defect", [
+            dict(defect_code=code, defect_category=None, severity=None, defect_description=None)
+            for code in ("UNKNOWN", "NONE", "PAINT")
+        ])
+        with TemporaryDirectory() as root, patch.dict(os.environ, {
+            "STORAGE_MODE": "local", "LOCAL_STORAGE_ROOT": root
+        }):
+            storage = storage_from_env()
+            self.assertIsInstance(storage, LocalStorage)
+            for path, payload in source.files.items():
+                storage.write_bytes(path, payload)
+            self.assertCountEqual(storage.list_paths("silver"), source.files.keys())
+            storage.write_bytes("silver/DAY2/dim_plant.parquet", b"unpublished")
+            for batch in ("DAY1", "DAY2", "DAY3"):
+                tables = {}
+                read_batch(batch, storage, tables)
+                self.assertEqual(tables["Fact_Sales"][0]["batch_id"], batch)
+                if batch == "DAY1":
+                    self.assertEqual([(r["defect_code"], r["defect_description"])
+                                      for r in tables["Dim_Defect"]],
+                                     [("NONE", "No Defect"), ("PAINT", None)])
+                else:
+                    self.assertEqual(set(tables), {"Fact_Production", "Fact_Sales"})
+            for path, payload in source.files.items():
+                self.assertEqual(storage.read_bytes(path), payload)
+
+    def test_azure_adapter_reads_only_published_gold_inputs(self):
+        from src.common.storage import AzureBlobStorage, storage_from_env
+
+        source = Silver()
+        with patch.dict(os.environ, {
+            "STORAGE_MODE": "azure", "AZURE_STORAGE_CONTAINER": "manufacturing",
+            "AZURE_STORAGE_CONNECTION_STRING": "offline-only",
+        }), patch("azure.storage.blob.BlobServiceClient.from_connection_string") as client:
+            storage = storage_from_env()
+            self.assertIsInstance(storage, AzureBlobStorage)
+            client.return_value.get_container_client.assert_called_once_with("manufacturing")
+            container = client.return_value.get_container_client.return_value
+            container.get_blob_client.return_value.exists.return_value = True
+            container.download_blob.side_effect = lambda path: Mock(readall=lambda: source.read_bytes(path))
+            tables = {}
+            read_batch("DAY2", storage, tables)
+            self.assertEqual(len(tables["Fact_Production"]), 3)
+            self.assertEqual([c.args[0] for c in container.download_blob.call_args_list],
+                             ["silver/DAY2/manifest.json", "silver/DAY2/production_changes.parquet",
+                              "silver/DAY2/sales_changes.parquet"])
+            container.upload_blob.assert_not_called()
+
+    def test_publication_guards(self):
+        for change in ({"status": "FAILED"}, {"status": "IN_PROGRESS"}, {"outputs": []},
+                       {"batch_id": "DAY1"}, {"totals": {"rejected": 1}},
+                       {"late_references": [{"field": "dealer_code"}]}):
+            with self.subTest(change=change):
+                source = Silver()
+                path = "silver/DAY2/manifest.json"
+                source.files[path] = json.dumps({**json.loads(source.files[path]), **change}).encode()
+                with self.assertRaises(ValueError):
+                    read_batch("DAY2", source, {})
+
+    def test_missing_published_file(self):
+        source = Silver()
+        del source.files["silver/DAY2/sales_changes.parquet"]
+        with self.assertRaisesRegex(ValueError, "listed but unavailable"):
+            read_batch("DAY2", source, {})
 
 
 @unittest.skipUnless(os.getenv("GOLD_TEST_LOCAL") == "1", "local SQLEXPRESS opt-in")

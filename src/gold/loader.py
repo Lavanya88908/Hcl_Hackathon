@@ -64,12 +64,22 @@ class ContractError(ValueError):
 def read_batch(batch_id, storage, tables, originals=None):
     root = f"silver/{batch_id}/"
     manifest = json.loads(storage.read_bytes(root + "manifest.json"))
-    if not isinstance(manifest, dict) or manifest.get("batch_id", batch_id) != batch_id:
+    if (not isinstance(manifest, dict) or manifest.get("batch_id") != batch_id
+            or manifest.get("status") != "SUCCESS"):
         raise ContractError("Invalid Silver manifest")
+    outputs = manifest.get("outputs")
+    if not isinstance(outputs, list) or not all(isinstance(path, str) for path in outputs):
+        raise ContractError("Invalid Silver output list")
+    if manifest.get("late_references") or manifest.get("totals", {}).get("rejected", 0):
+        raise ContractError("Silver exceptions require human review before loading")
     for target, spec in COLUMNS.items():
         path = root + FILES.get(target, target.lower()) + ".parquet"
-        if batch_id != "DAY1" and target.startswith("Dim_") and not storage.exists(path):
-            continue
+        if path not in outputs:
+            if batch_id != "DAY1" and target.startswith("Dim_"):
+                continue
+            raise ContractError(f"{target} missing from Silver publication")
+        if not storage.exists(path):
+            raise ContractError(f"{target} listed but unavailable")
         raw = storage.read_bytes(path)
         if originals is not None:
             originals[target] = raw
@@ -84,6 +94,16 @@ def read_batch(batch_id, storage, tables, originals=None):
             raise ContractError(f"{target} missing columns: {sorted(missing)}")
         records = table.select(names).to_pylist()
         tables[target] = records
+        if target == "Dim_Defect":
+            # Silver publishes a placeholder for the existing Gold key -1.
+            unknown = [r for r in records if r["defect_code"] == "UNKNOWN"]
+            if len(unknown) > 1 or (unknown and any(unknown[0][k] is not None for k in names[1:])):
+                raise ContractError("Unexpected reserved defect definition")
+            if unknown:
+                records.remove(unknown[0])
+            for record in records:
+                if record["defect_code"] == "NONE" and record["defect_description"] is None:
+                    record["defect_description"] = "No Defect"
         for number, row in enumerate(records, 1):
             location = f"{target} row {number}"
             if "batch_id" in row and row["batch_id"] != batch_id:
