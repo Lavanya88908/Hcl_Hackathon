@@ -211,6 +211,16 @@ tempCodeRunnerFile.py
 # Ruff stuff:
 .ruff_cache/
 
+# Hackathon local data, supplied problem files, and secrets
+data/lake/
+data/
+*.zip
+*.docx
+local.settings.json
+*.local.json
+credentials.json
+*.pem
+
 # PyPI configuration file
 .pypirc
 
